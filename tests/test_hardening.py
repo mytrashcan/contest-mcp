@@ -254,3 +254,80 @@ def test_refetched_detail_keeps_attachment_findings():
     fresh = {"attachment_text": "새 첨부", "fields": {}, "missing": []}
     detail.carry_attachment_text(fresh, previous)
     assert fresh["attachment_text"] == "새 첨부"  # 방금 다시 받은 첨부가 있으면 덮어쓰지 않는다
+
+
+# ------------------------------------------------------------------ 리다이렉트
+def _redirect_server(location: str):
+    """모든 요청에 ``302 Location: location`` 으로 답하는 로컬 서버. 내부 주소로 넘기는 공개 사이트 흉내."""
+    import http.server
+    import threading
+
+    hits: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler 규약
+            hits.append(self.path)
+            if self.path == "/landing":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"landed")
+                return
+            self.send_response(302)
+            self.send_header("Location", location)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, hits
+
+
+def _treat_only(monkeypatch, *internal_prefixes: str) -> None:
+    """테스트 서버(127.0.0.1)는 '공개'로 보고, 지정한 접두어만 내부 주소로 본다."""
+    monkeypatch.setattr(http, "is_internal_host", lambda host: host.startswith(internal_prefixes))
+    monkeypatch.setattr(http, "resolves_internally", lambda host, resolver=None: False)
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.5/admin",
+        "ftp://example.com/a",  # urllib은 ftp 리다이렉트를 막지 않는다(file:// 은 urllib이 먼저 거절)
+    ],
+)
+def test_redirects_to_internal_or_non_web_targets_are_refused(monkeypatch, location):
+    _treat_only(monkeypatch, "169.254.", "10.")
+    server, hits = _redirect_server(location)
+    try:
+        fetcher = http.Fetcher(min_interval=0, timeout=2)
+        # 연결 실패로 우연히 FetchError가 나는 것과 구분하려고 검사 메시지까지 본다.
+        with pytest.raises(http.FetchError, match="내부 주소는 받지 않습니다|허용하지 않는 주소"):
+            fetcher._raw(f"http://127.0.0.1:{server.server_port}/a.pdf", headers={})
+    finally:
+        server.shutdown()
+    assert hits == ["/a.pdf"]
+
+
+def test_redirects_to_hosts_resolving_internally_are_refused(monkeypatch):
+    monkeypatch.setattr(http, "is_internal_host", lambda host: False)
+    monkeypatch.setattr(http, "resolves_internally", lambda host, resolver=None: host == "rebind.example")
+    server, _ = _redirect_server("http://rebind.example/secret")
+    try:
+        with pytest.raises(http.FetchError, match="내부 주소로 연결"):
+            http.Fetcher(min_interval=0, timeout=2)._raw(f"http://127.0.0.1:{server.server_port}/a", headers={})
+    finally:
+        server.shutdown()
+
+
+def test_redirects_between_public_pages_still_work(monkeypatch):
+    _treat_only(monkeypatch, "169.254.")
+    server, hits = _redirect_server("/landing")
+    try:
+        body = http.Fetcher(min_interval=0)._raw(f"http://127.0.0.1:{server.server_port}/a", headers={})
+    finally:
+        server.shutdown()
+    assert body == b"landed"
+    assert hits == ["/a", "/landing"]
