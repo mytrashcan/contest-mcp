@@ -6,6 +6,7 @@
 - 인증서 체인이 불완전한 사이트는 ``insecure_hosts`` 에 명시한 경우에만 검증을 끄고,
   그 사실을 ``warnings`` 에 남긴다(조용히 무시하지 않는다).
 - http/https 가 아닌 주소(``file://`` 등)와 내부 주소(표기·조회 결과 모두)는 받지 않고, 응답 크기에 상한을 둔다.
+  리다이렉트로 넘어간 주소도 같은 검사를 거친다.
 """
 
 from __future__ import annotations
@@ -159,6 +160,27 @@ def robots_verdict(rules: list[Rule], target: str) -> tuple[bool, str]:
     return (False, f"robots.txt Disallow: {best[2]}")
 
 
+class _CheckedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """리다이렉트를 따라가기 전에 새 주소도 처음 주소와 똑같이 검사한다.
+
+    기본 ``urlopen`` 은 30x 를 검사 없이 따라가므로, 공개 주소가 ``127.0.0.1`` 이나
+    ``169.254.169.254`` 로 넘기면 내부 주소 차단이 그대로 우회된다.
+    """
+
+    def __init__(self, fetcher: Fetcher) -> None:
+        self.fetcher = fetcher
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urllib.parse.urlsplit(newurl)
+        try:
+            self.fetcher._check_scheme(parsed, newurl)
+            self.fetcher._check_resolved(parsed.hostname or "", newurl)
+        except FetchError:
+            fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 class Fetcher:
     def __init__(
         self,
@@ -265,7 +287,11 @@ class Fetcher:
         request = urllib.request.Request(url, data=data, headers={"User-Agent": USER_AGENT, **headers})
         try:
             context = self._context(parsed.netloc)
-            with urllib.request.urlopen(request, timeout=self.timeout, context=context) as response:
+            opener = urllib.request.build_opener(
+                urllib.request.HTTPSHandler(context=context),
+                _CheckedRedirectHandler(self),
+            )
+            with opener.open(request, timeout=self.timeout) as response:
                 body = response.read(self.max_bytes + 1)
         except urllib.error.HTTPError as exc:
             raise FetchError(f"HTTP {exc.code} {url}", status=exc.code) from exc
