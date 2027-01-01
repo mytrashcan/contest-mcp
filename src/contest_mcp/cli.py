@@ -380,8 +380,15 @@ def cmd_reuse(args: argparse.Namespace) -> int:
 def _watch_add_targets(args: argparse.Namespace, state: dict) -> list[str]:
     added: list[str] = []
     if args.add_url:
-        watch.add_target(state, "url", args.add_url, match=args.match, label=args.label)
+        watch.add_target(
+            state, "url", args.add_url, match=args.match, label=args.label, insecure=args.insecure
+        )
         added.append(watch.target_id("url", args.add_url))
+    if args.add_board:
+        watch.add_target(
+            state, "board", args.add_board, match=args.match, label=args.label, insecure=args.insecure
+        )
+        added.append(watch.target_id("board", args.add_board))
     if args.add_contest:
         for ident in [item.strip() for item in args.add_contest.split(",") if item.strip()]:
             watch.add_target(state, "contest", ident, label=args.label)
@@ -412,8 +419,9 @@ def _print_watch_targets(rows: list[dict]) -> None:
     for row in rows:
         label = f" [{row['label']}]" if row.get("label") else ""
         match = f" match={row['match']}" if row.get("match") else ""
+        insecure = " insecure" if row.get("insecure") else ""
         print(f"{row['index']:>2}. {row['kind']}{label} {row['value']}")
-        print(f"    저장 {row['keys']}건{match}")
+        print(f"    저장 {row['keys']}건{match}{insecure}")
 
 
 def cmd_watch(args: argparse.Namespace) -> int:
@@ -491,6 +499,9 @@ def cmd_watch(args: argparse.Namespace) -> int:
         print(f"{head} {item['title']}{stamp}")
         if item.get("evidence"):
             print(f"  근거: {item['evidence']}")
+        mine = item.get("my_contest")
+        if mine:
+            print(f"  내 제출건 후보: {mine.get('name') or mine.get('id')} (결과 {mine.get('result')})")
         if item.get("url"):
             print(f"  {item['url']}")
     for name in report["failures"]:
@@ -578,11 +589,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     watchcmd = sub.add_parser("watch", help="범용 감시: 새 공모전·공고 일정·결과 발표 (1회 점검)")
     watchcmd.add_argument("--add-url", dest="add_url", help="임의 페이지 등록 (어느 주최든)")
+    watchcmd.add_argument(
+        "--add-board", dest="add_board", help="게시판(표) URL 등록 — 행 단위로 제목·날짜·링크"
+    )
     watchcmd.add_argument("--add-contest", dest="add_contest", help="내 DB 공모전 id 등록 (쉼표 구분)")
     watchcmd.add_argument("--add-query", dest="add_query", help="검색어 등록 — 조건에 맞는 새 공고 알림")
     watchcmd.add_argument("--from-my-submissions", dest="from_my_submissions", action="store_true",
-                          help="제출한 공모전(URL 있는 건)을 한 번에 등록")
-    watchcmd.add_argument("--match", help="URL 감시에서 알릴 줄의 정규식 (기본: 결과·수상·선정·시상)")
+                          help="제출한 공모전(URL 있는 건)을 공모전 감시로 일괄 등록")
+    watchcmd.add_argument("--match", help="url·board 감시의 알릴 정규식 (기본: 결과·수상·선정·시상)")
+    watchcmd.add_argument(
+        "--insecure", action="store_true",
+        help="url·board 대상의 TLS 인증서 검증을 끈다(체인이 불완전한 사이트)",
+    )
     watchcmd.add_argument("--label", help="사람이 알아볼 이름")
     watchcmd.add_argument("--list", action="store_true", help="등록된 감시 대상 보기")
     watchcmd.add_argument("--remove", help="삭제할 대상 id 또는 목록 번호")

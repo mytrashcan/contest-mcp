@@ -44,7 +44,7 @@ Windows에서는 실행 파일이 `.venv\Scripts\contest-mcp.exe` 에 있습니�
 | `add_idea` / `ideas` | 내가 낸 아이디어(작품) 등록·조회 — 재출품 감지용 |
 | `check_reuse` | **재출품 금지 조항** 탐지 + 내 아이디어 유사도 경고 |
 | `check_eligibility` | 자격을 프로필과 대조해 **학교·지역·나이·신분·팀** 5축 pass/fail/unknown 판정 |
-| `watch_add` / `watch_remove` | 감시 대상 등록·삭제 — **URL·공모전 id·검색어** |
+| `watch_add` / `watch_remove` | 감시 대상 등록·삭제 — **URL·게시판(board)·공모전 id·검색어** |
 | `watch_run` | 등록된 감시 대상 **1회 점검**. 지난 점검 이후 새 항목만 반환 |
 | `watch_status` | 감시 대상 목록·마지막 점검 시각·대상별 저장 건수·실패 내역 |
 
@@ -58,8 +58,10 @@ Windows에서는 실행 파일이 `.venv\Scripts\contest-mcp.exe` 에 있습니�
 그래서 여기에는 1회 점검만 있고, 주기는 부르는 쪽(에이전트 cron·launchd)이 정합니다.
 
 ```bash
-# 대상 등록 (3종류)
+# 대상 등록 (4종류)
 python -m contest_mcp.cli watch --add-url https://any-organizer.kr/notice --match "결과|수상" --label "○○공단 공지"
+python -m contest_mcp.cli watch --add-board https://any-organizer.kr/bbs/notice --label "○○공단 게시판"
+python -m contest_mcp.cli watch --add-board https://selfsigned.example/notice --insecure
 python -m contest_mcp.cli watch --add-contest contestkorea:202610270001
 python -m contest_mcp.cli watch --add-query "AI"
 python -m contest_mcp.cli watch --from-my-submissions      # 제출건(URL 있는 건) 일괄 등록
@@ -76,12 +78,15 @@ python -m contest_mcp.cli watch --baseline      # 지금 상태를 기준선으�
 | 종류 | 감시 내용 |
 |---|---|
 | `url` | 임의 페이지. 텍스트를 줄 단위로 뜯어 **지난 점검에 없던 줄** 중 `--match`에 걸리는 것만. 페이지 전체 해시 비교는 광고·조회수만 바뀌어도 울려서 쓰지 않습니다 |
+| `board` | 게시판 표(`<tr>`) 한 행을 글 한 건으로 보아 **제목·날짜·링크**를 함께 뽑습니다. 줄 단위 `url` 감시는 `<td>` 제목 칸과 날짜 칸이 다른 항목이 되므로 표 게시판에는 이쪽을 씁니다 |
 | `contest` | 내 DB 공모전의 원문. 상세 파서가 뽑은 일정 문구만 보므로 사이트 구조와 무관합니다. 근거에 `D-13`·`접수중` 같은 **사이트 껍데기 표식**이 붙은 문구는 버립니다 |
 | `query` | 검색어. `refresh` 뒤에 조건에 맞는 새 공고가 들어오면 알립니다 — 소스가 늘어도 코드 수정 없이 따라갑니다 |
 
 - **처음 보는 대상은 기준선만 저장하고 알리지 않습니다**(첫 실행 폭탄 방지).
+- 인증서 체인이 불완전한 사이트는 **대상별** `--insecure`(MCP `watch_add(..., insecure=True)`)로 검증을 끕니다. 호스트 allowlist를 코드에 박지 않습니다(실측: KALIS 게시판).
+- 새 항목이 내 제출건(결과 대기)과 이름이 겹치면 `my_contest`(id·이름·결과)를 붙여 줍니다. `result` 상태는 자동으로 바꾸지 않습니다 — 게시판 제목만으로 수상 여부를 단정할 수 없으니 사람이 링크를 열어 확인합니다.
 - robots.txt `Disallow` 사이트는 범용 감시에서도 요청하지 않습니다(KSPO가 `Disallow: /` 였습니다).
-- JS로 목록을 그리는 사이트는 정적 HTML에 글이 없어 `url` 감시로 잡히지 않습니다. 개별 통보·이메일
+- JS로 목록을 그리는 사이트는 정적 HTML에 글이 없어 `url`·`board` 감시로 잡히지 않습니다. 개별 통보·이메일
   경로로 잡거나, 그런 사이트는 감시 대신 캘린더에 확정일을 적는 편이 낫습니다.
 - 상태 파일: `CONTEST_MCP_WATCH` 환경변수 또는 `~/.contest-mcp/watch.json`.
 

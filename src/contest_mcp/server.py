@@ -497,19 +497,22 @@ def build_server():
 
     @mcp.tool()
     def watch_add(
-        kind: Literal["url", "contest", "query"],
+        kind: Literal["url", "board", "contest", "query"],
         value: str,
         match: str | None = None,
         label: str | None = None,
+        insecure: bool = False,
         from_my_submissions: bool = False,
     ) -> dict:
         """감시 대상을 등록한다. 공모전은 어디서든 열리므로 사이트를 코드에 박지 않고 데이터로 등록한다.
 
         Args:
-            kind: ``url``(임의 페이지) · ``contest``(내 DB 공모전 id) · ``query``(검색어)
+            kind: ``url``(임의 페이지) · ``board``(게시판 표 — 행 단위로 제목·날짜·링크) ·
+                ``contest``(내 DB 공모전 id) · ``query``(검색어)
             value: kind에 해당하는 값 (URL·공모전 id·검색어)
-            match: url 감시에서 알릴 줄의 정규식. 기본은 결과·수상·선정·시상·당첨·입상
+            match: url·board 감시에서 알릴 정규식. 기본은 결과·수상·선정·시상·당첨·입상
             label: 사람이 알아볼 이름
+            insecure: True면 url·board 대상의 TLS 인증서 검증을 끈다(체인 불완전 사이트)
             from_my_submissions: True면 제출한 공모전(URL 있는 건)을 한꺼번에 등록
         """
         state = watch.load_state()
@@ -524,7 +527,7 @@ def build_server():
                 if row.get("url"):
                     watch.add_target(state, "contest", row["contest_id"], label=label)
                     added.append(watch.target_id("contest", row["contest_id"]))
-        watch.add_target(state, kind, value, match=match, label=label)
+        watch.add_target(state, kind, value, match=match, label=label, insecure=insecure)
         added.append(watch.target_id(kind, value))
         watch.save_state(state)
         return {"added": added, "targets": watch.list_targets(state)}
