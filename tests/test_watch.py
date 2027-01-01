@@ -215,3 +215,169 @@ def test_saved_state_is_json_readable(tmp_path):
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data["version"] == 2
     assert data["targets"][0]["id"] == "query:AI"
+
+
+# ------------------------------------------------------------------ 게시판(board) 감시
+BOARD_PAGE = """
+<html><body>
+<nav><a href="/">홈</a> | 공지사항</nav>
+<table>
+<tr><th>번호</th><th>제목</th><th>작성자</th><th>날짜</th><th>조회</th></tr>
+<tr><td>11</td><td><a href="javascript:void(0);">2026 대국민 아이디어 공모전 심사 결과 안내</a></td><td>운영</td><td>2026.12.05</td><td>120</td></tr>
+<tr><td>10</td><td><a href="/bbs/view.php?id=10">2026 서울교육 AI 활용 공모전 참가 안내</a></td><td>운영</td><td>2026.11.01</td><td>99</td></tr>
+</table>
+</body></html>
+"""
+
+BOARD_PAGE_NEW = BOARD_PAGE.replace(
+    "</table>",
+    "<tr><td>12</td><td><a href=\"/bbs/view.php?id=12&amp;page=1\">"
+    "2026 서울교육 AI 활용 공모전 수상자 발표</a></td><td>운영</td>"
+    "<td>2026.12.20</td><td>321</td></tr>"
+    "<tr><td>13</td><td><a href=\"/bbs/view.php?id=13\">"
+    "2026 대국민 아이디어 공모전 최종 수상작 발표</a></td><td>운영</td>"
+    "<td>2026.12.24</td><td>12</td></tr></table>",
+)
+
+
+def _rec(key: str, name: str) -> dict:
+    return {
+        "source": "wevity",
+        "key": key,
+        "name": name,
+        "host": "주최",
+        "url": f"https://example.com/{key}",
+        "apply_end": "2026-12-20",
+        "apply_end_basis": "list",
+    }
+
+
+def test_board_hits_group_row_title_date_link():
+    hits = watch.board_hits(BOARD_PAGE_NEW, base_url="https://example.com/notice")
+    title = "2026 서울교육 AI 활용 공모전 수상자 발표"
+    assert hits[title]["date"] == "2026.12.20"
+    assert hits[title]["url"] == "https://example.com/bbs/view.php?id=12&page=1"
+    # javascript: 링크는 글 링크가 아니다 → 게시판 주소로 대체
+    js = "2026 대국민 아이디어 공모전 심사 결과 안내"
+    assert hits[js]["url"] == "https://example.com/notice"
+    assert not any("참가 안내" in key for key in hits)
+
+
+def test_board_hits_prefer_anchor_text_over_mobile_duplicate():
+    """제목 칸 안에 모바일용 작성자·날짜가 중복으로 들어 있어도 앵커 글자를 제목으로 쓴다."""
+    html = (
+        "<table><tr><td>1</td><td class=\"td_subject\">"
+        "<a class=\"bo_cate_link\" href=\"/bbs?sca=알림\">알림</a>"
+        "<div class=\"bo_tit\"><a href=\"/bbs?wr_id=196\"> 2026 대구 기후·환경 AI 활용대회 수상자 발표 </a>"
+        "<div class=\"td_mobile\"><ul><li>탄소중립지원센터</li><li>2026-12-18</li></ul></div></div>"
+        "</td></tr></table>"
+    )
+    hits = watch.board_hits(html, "https://example.com/bbs")
+    title = "2026 대구 기후·환경 AI 활용대회 수상자 발표"
+    assert list(hits) == [title]
+    assert hits[title]["date"] == "2026.12.18"
+    assert hits[title]["url"] == "https://example.com/bbs?wr_id=196"
+
+
+def test_board_hits_respect_custom_match():
+    hits = watch.board_hits(BOARD_PAGE, match="참가 안내")
+    assert list(hits) == ["2026 서울교육 AI 활용 공모전 참가 안내"]
+
+
+def test_board_target_reports_new_row_with_date(tmp_path):
+    url = "https://example.com/notice"
+    path = _save(tmp_path, ("board", url))
+    first = watch.check(fetcher=FakeFetcher({url: BOARD_PAGE}), state_path=path)
+    assert first["new"] == []
+    second = watch.check(fetcher=FakeFetcher({url: BOARD_PAGE_NEW}), state_path=path)
+    titles = [item["title"] for item in second["new"]]
+    assert "2026 서울교육 AI 활용 공모전 수상자 발표" in titles
+    hit = next(item for item in second["new"] if item["title"].startswith("2026 서울교육"))
+    assert hit["kind"] == "board"
+    assert hit["date"] == "2026.12.20"
+    assert second["new"] and all(item["kind"] == "board" for item in second["new"])
+
+
+def test_board_new_post_is_tagged_with_pending_submission(tmp_path):
+    conn = db.connect(tmp_path / "t.sqlite")
+    db.upsert_many(
+        conn,
+        [
+            _rec("1", "2026 서울교육 AI 활용 공모전"),
+            _rec("2", "2026 대국민 아이디어 공모전"),
+        ],
+        BASE,
+    )
+    db.set_state(conn, "wevity:1", "submitted", base=BASE, result="pending")
+    db.set_state(conn, "wevity:2", "submitted", base=BASE, result="lost")
+    url = "https://example.com/notice"
+    path = _save(tmp_path, ("board", url))
+    watch.check(fetcher=FakeFetcher({url: BOARD_PAGE}), conn=conn, state_path=path)
+    fresh = watch.check(fetcher=FakeFetcher({url: BOARD_PAGE_NEW}), conn=conn, state_path=path)["new"]
+    by_title = {item["title"]: item for item in fresh}
+    mine = by_title["2026 서울교육 AI 활용 공모전 수상자 발표"]["my_contest"]
+    assert mine["id"] == "wevity:1" and mine["result"] == "pending"
+    # 결과가 이미 나온(lost) 제출건은 '결과 대기 후보'로 붙이지 않는다.
+    assert "my_contest" not in by_title["2026 대국민 아이디어 공모전 최종 수상작 발표"]
+    conn.close()
+
+
+def test_contest_hit_tags_own_pending_submission(tmp_path, monkeypatch):
+    conn = db.connect(tmp_path / "t.sqlite")
+    db.upsert_many(conn, [_rec("1", "2026 서울교육 AI 활용 공모전")], BASE)
+    db.set_state(conn, "wevity:1", "submitted", base=BASE)
+    path = _save(tmp_path, ("contest", "wevity:1"))
+    mentions: dict = {"심사 2026-11-02": {"title": "심사 2026-11-02", "url": "https://example.com/1"}}
+
+    def fake_detail(fetcher, c, ident):
+        return dict(mentions), "https://example.com/1"
+
+    monkeypatch.setattr(watch, "detail_hits", fake_detail)
+    watch.check(fetcher=FakeFetcher({}), conn=conn, state_path=path)
+    mentions["발표 2026-12-05"] = {"title": "발표 2026-12-05", "url": "https://example.com/1"}
+    fresh = watch.check(fetcher=FakeFetcher({}), conn=conn, state_path=path)["new"]
+    assert fresh[0]["my_contest"]["id"] == "wevity:1"
+    conn.close()
+
+
+def test_insecure_is_per_target_flag_only_for_url_and_board(tmp_path):
+    state = _blank()
+    watch.add_target(state, "board", "https://selfsigned.example/board", insecure=True)
+    watch.add_target(state, "query", "AI", insecure=True)
+    rows = watch.list_targets(state)
+    assert rows[0]["insecure"] is True
+    assert rows[1]["insecure"] is False
+
+
+def test_insecure_target_relaxes_fetcher_host(tmp_path):
+    url = "https://selfsigned.example/board"
+    state = _blank()
+    watch.add_target(state, "board", url, insecure=True)
+    path = tmp_path / "watch.json"
+    watch.save_state(state, path)
+    fetcher = FakeFetcher({url: BOARD_PAGE})
+    watch.check(fetcher=fetcher, state_path=path)
+    assert "selfsigned.example" in fetcher.insecure_hosts
+
+
+def test_secure_target_does_not_touch_fetcher_allowlist(tmp_path):
+    url = "https://example.com/notice"
+    path = _save(tmp_path, ("board", url))
+    fetcher = FakeFetcher({url: BOARD_PAGE})
+    watch.check(fetcher=fetcher, state_path=path)
+    assert "example.com" not in fetcher.insecure_hosts
+
+
+def test_cli_watch_add_board_insecure(tmp_path, monkeypatch):
+    from contest_mcp import cli
+
+    watch_path = tmp_path / "watch.json"
+    monkeypatch.setenv("CONTEST_MCP_WATCH", str(watch_path))
+    monkeypatch.setenv("CONTEST_MCP_DB", str(tmp_path / "db.sqlite"))
+    code = cli.main(
+        ["watch", "--add-board", "https://selfsigned.example/board", "--insecure", "--label", "공지"]
+    )
+    assert code == 0
+    saved = watch.load_state(watch_path)
+    target = saved["targets"][-1]
+    assert target["kind"] == "board" and target["insecure"] is True and target["label"] == "공지"
