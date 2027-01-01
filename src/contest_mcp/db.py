@@ -403,13 +403,15 @@ def search(
     if dday_max is not None:
         grouped = [item for item in grouped if item["dday"] is None or item["dday"] <= dday_max]
     if sort == "views_low":
-        grouped.sort(key=lambda item: (item["views"] is None, item["views"] or 0, item["dday"] or 10**6))
+        grouped.sort(
+            key=lambda item: (item["views"] is None, item["views"] or 0, item["dday"] is None, item["dday"] or 0)
+        )
     elif sort == "views_high":
         grouped.sort(key=lambda item: (item["views"] is None, -(item["views"] or 0)))
     elif sort == "name":
         grouped.sort(key=lambda item: item["name"])
     else:
-        grouped.sort(key=lambda item: (item["dday"] is None, item["dday"] or 10**6))
+        grouped.sort(key=lambda item: (item["dday"] is None, item["dday"] or 0))
     return grouped[:limit]
 
 
