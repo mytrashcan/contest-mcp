@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import datetime as dt
 
+import pytest
+
 from contest_mcp import db
 
 BASE = dt.date(2026, 11, 12)
@@ -274,3 +276,20 @@ def test_search_by_region_matches_only_populated_rows(tmp_path):
         BASE,
     )
     assert [row["name"] for row in db.search(conn, region="대구", base=BASE)] == ["대구 공모전"]
+
+
+@pytest.mark.parametrize("sort", ["dday", "views_low"])
+def test_search_keeps_deadline_today_first(tmp_path, sort):
+    """D-0은 날짜 미확인이 아니다. 조회수가 같을 때도 오늘 마감이 먼저 나와야 한다."""
+    conn = db.connect(tmp_path / "t.sqlite")
+    db.upsert_many(
+        conn,
+        [
+            _rec("wevity", "1", "날짜 미정 공모전", None, views=42),
+            _rec("wevity", "2", "내일 마감 공모전", (BASE + dt.timedelta(days=1)).isoformat(), views=42),
+            _rec("wevity", "3", "오늘 마감 공모전", BASE.isoformat(), views=42),
+        ],
+        BASE,
+    )
+    assert [item["dday"] for item in db.search(conn, sort=sort, base=BASE)] == [0, 1, None]
+    assert db.search(conn, sort=sort, limit=1, base=BASE)[0]["id"] == "wevity:3"
