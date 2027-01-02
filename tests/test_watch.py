@@ -440,3 +440,31 @@ def test_board_watch_uses_subject_url_not_title_edits(tmp_path):
     new = old.replace("수상자 발표 안내", "수정된 수상자 발표 안내").replace("12.20", "12.21")
     assert watch.check(fetcher=FakeFetcher({url: old}), state_path=path)["new"] == []
     assert watch.check(fetcher=FakeFetcher({url: new}), state_path=path)["new"] == []
+
+
+def test_board_legacy_unmatched_title_is_not_carried_forward(tmp_path):
+    url = "https://example.com/notice"
+    path = _save(tmp_path, ("board", url))
+    state = watch.load_state(path)
+    state["targets"][0]["keys"] = ["수상자 발표 안내"]
+    watch.save_state(state, path)
+    other = _same_title_row("/view?id=3", "2026.12.20").replace("수상자 발표 안내", "공모전 선정 결과 안내")
+    watch.check(fetcher=FakeFetcher({url: other}), state_path=path)
+    new = _same_title_row("/view?id=9", "2026.12.21")
+    report = watch.check(fetcher=FakeFetcher({url: new}), state_path=path)
+    assert [item["url"] for item in report["new"]] == ["https://example.com/view?id=9"]
+    assert "수상자 발표 안내" not in watch.load_state(path)["targets"][0]["keys"]
+
+
+def test_board_legacy_migration_preserves_absent_modern_keys(tmp_path):
+    url = "https://example.com/notice"
+    path = _save(tmp_path, ("board", url))
+    old = _same_title_row("/view?id=1", "2026.12.20")
+    linkless = _same_title_row("javascript:void(0);", "2026.12.21")
+    watch.check(fetcher=FakeFetcher({url: old + linkless}), state_path=path)
+    state = watch.load_state(path)
+    state["targets"][0]["keys"].append("이전 공모전 발표 안내")
+    watch.save_state(state, path)
+    watch.check(fetcher=FakeFetcher({url: ""}), state_path=path)
+    assert "이전 공모전 발표 안내" not in watch.load_state(path)["targets"][0]["keys"]
+    assert watch.check(fetcher=FakeFetcher({url: old + linkless}), state_path=path)["new"] == []

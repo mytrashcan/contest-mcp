@@ -382,7 +382,12 @@ def _diff(target: dict, hits: dict[str, dict], baseline: bool) -> list[dict]:
     legacy_titles: set[str] = set()
     if target.get("kind") == "board":
         titles = Counter(item["title"] for item in hits.values())
-        legacy_titles = known_set.intersection(titles)
+        # 현재 목록에 없는 제목도 이번 관측에서 소진한다. 이후 같은 제목의
+        # 다른 글이 등장했을 때 오래된 키로 신규 알림을 삼키지 않도록 한다.
+        legacy_titles = {
+            key for key in known_set
+            if isinstance(key, str) and not key.startswith(("board:url:", "board:title-date:"))
+        }
         known_set.update(
             key for key, item in hits.items()
             if item["title"] in legacy_titles and titles[item["title"]] == 1
