@@ -135,7 +135,8 @@ def parse_date(value: object, base: dt.date | None = None) -> str | None:
         try:
             return dt.date(year, month, day).isoformat()
         except ValueError:
-            continue
+            # 명시된 날짜가 유효하지 않으면 짧은 형식으로 재해석하지 않는다.
+            return None
     return None
 
 
@@ -162,11 +163,18 @@ def parse_period(value: object, base: dt.date | None = None) -> tuple[str | None
         # 시작을 못 읽으면 꼬리만 읽는다(연도 생략 시 base 연도).
         return (None, parse_date(tail, base))
     start_date = dt.date.fromisoformat(start)
-    end = parse_date(tail, start_date)
-    if end and end < start:
-        # 연도가 생략된 기간(2026.12.20~01.05)은 해를 넘긴 것으로 본다.
-        end = parse_date(tail, dt.date(start_date.year + 1, 1, 1)) or end
-    return (start, end)
+    # 연도가 없는 꼬리는 월·일 순서로 먼저 연도를 정한다.
+    # 비윤년의 2월 29일도 다음 해가 윤년이면 유효할 수 있다.
+    if not (_FULL.search(tail) or _SHORT.search(tail)):
+        month_day = _MONTH_DAY.search(tail)
+        if month_day:
+            month, day = map(int, month_day.groups())
+            year = start_date.year + int((month, day) < (start_date.month, start_date.day))
+            try:
+                return (start, dt.date(year, month, day).isoformat())
+            except ValueError:
+                return (start, None)
+    return (start, parse_date(tail, start_date))
 
 
 def from_dday(text: object, base: dt.date | None = None) -> str | None:

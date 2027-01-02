@@ -129,3 +129,22 @@ def test_parse_period_uses_given_base_for_both_ends():
     assert util.parse_period("11.02~11.16", dt.date(2026, 10, 1)) == ("2026-11-02", "2026-11-16")
     # 시작을 못 읽으면 꼬리만 돌려준다
     assert util.parse_period("미정~11.16", dt.date(2026, 10, 1)) == (None, "2026-11-16")
+
+
+def test_explicit_invalid_date_never_falls_back_to_base_year():
+    # 2027년 2월 29일은 없는 날짜다. 2028년 조회한다고 날짜가 바뀌면 안 된다.
+    leap_base = dt.date(2028, 1, 1)
+    assert util.parse_date("2027-02-29", leap_base) is None
+    assert util.parse_date("27-02-29", leap_base) is None
+    assert util.parse_date("2028-02-29", dt.date(2027, 1, 1)) == "2028-02-29"
+
+
+def test_parse_period_cross_year_leap_day():
+    assert util.parse_period("2027.12.20~02.29") == ("2027-12-20", "2028-02-29")
+    assert util.parse_period("2026.12.20~02.29") == ("2026-12-20", None)
+    assert util.parse_period("2027.12.20~2027-02-29") == ("2027-12-20", None)
+    assert util.parse_period("2027.01.01~02.29") == ("2027-01-01", None)
+
+
+def test_parse_period_does_not_keep_past_leap_day_if_next_year_is_invalid():
+    assert util.parse_period("2028.12.20~02.29") == ("2028-12-20", None)
