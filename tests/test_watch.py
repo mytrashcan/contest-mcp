@@ -255,12 +255,13 @@ def _rec(key: str, name: str) -> dict:
 def test_board_hits_group_row_title_date_link():
     hits = watch.board_hits(BOARD_PAGE_NEW, base_url="https://example.com/notice")
     title = "2026 서울교육 AI 활용 공모전 수상자 발표"
-    assert hits[title]["date"] == "2026.12.20"
-    assert hits[title]["url"] == "https://example.com/bbs/view.php?id=12&page=1"
+    by_title = {item["title"]: item for item in hits.values()}
+    assert by_title[title]["date"] == "2026.12.20"
+    assert by_title[title]["url"] == "https://example.com/bbs/view.php?id=12&page=1"
     # javascript: 링크는 글 링크가 아니다 → 게시판 주소로 대체
     js = "2026 대국민 아이디어 공모전 심사 결과 안내"
-    assert hits[js]["url"] == "https://example.com/notice"
-    assert not any("참가 안내" in key for key in hits)
+    assert by_title[js]["url"] == "https://example.com/notice"
+    assert not any("참가 안내" in item["title"] for item in hits.values())
 
 
 def test_board_hits_prefer_anchor_text_over_mobile_duplicate():
@@ -274,14 +275,14 @@ def test_board_hits_prefer_anchor_text_over_mobile_duplicate():
     )
     hits = watch.board_hits(html, "https://example.com/bbs")
     title = "2026 대구 기후·환경 AI 활용대회 수상자 발표"
-    assert list(hits) == [title]
-    assert hits[title]["date"] == "2026.12.18"
-    assert hits[title]["url"] == "https://example.com/bbs?wr_id=196"
+    assert list(hits.values()) == [
+        {"title": title, "date": "2026.12.18", "url": "https://example.com/bbs?wr_id=196"}
+    ]
 
 
 def test_board_hits_respect_custom_match():
     hits = watch.board_hits(BOARD_PAGE, match="참가 안내")
-    assert list(hits) == ["2026 서울교육 AI 활용 공모전 참가 안내"]
+    assert [item["title"] for item in hits.values()] == ["2026 서울교육 AI 활용 공모전 참가 안내"]
 
 
 def test_board_target_reports_new_row_with_date(tmp_path):
@@ -381,3 +382,89 @@ def test_cli_watch_add_board_insecure(tmp_path, monkeypatch):
     saved = watch.load_state(watch_path)
     target = saved["targets"][-1]
     assert target["kind"] == "board" and target["insecure"] is True and target["label"] == "공지"
+
+
+def _same_title_row(href, date):
+    return f'<tr><td><a href="{href}">수상자 발표 안내</a></td><td>{date}</td></tr>'
+
+
+def test_board_watch_distinguishes_same_title_posts(tmp_path):
+    url = "https://example.com/notice"
+    path = _save(tmp_path, ("board", url))
+    old = _same_title_row("/view?id=1", "2026.12.20")
+    new = _same_title_row("/view?id=2", "2026.12.20")
+    assert watch.check(fetcher=FakeFetcher({url: old}), state_path=path)["new"] == []
+    report = watch.check(fetcher=FakeFetcher({url: old + new}), state_path=path)
+    assert [item["url"] for item in report["new"]] == ["https://example.com/view?id=2"]
+    assert report["targets"][0]["items"] == 2
+    assert watch.check(fetcher=FakeFetcher({url: new + old}), state_path=path)["new"] == []
+
+
+def test_board_watch_distinguishes_linkless_posts_by_date(tmp_path):
+    url = "https://example.com/notice"
+    path = _save(tmp_path, ("board", url))
+    old = _same_title_row("javascript:void(0);", "2026.12.20")
+    new = _same_title_row("javascript:void(0);", "2026.12.21")
+    assert watch.check(fetcher=FakeFetcher({url: old}), state_path=path)["new"] == []
+    report = watch.check(fetcher=FakeFetcher({url: old + new}), state_path=path)
+    assert [item["date"] for item in report["new"]] == ["2026.12.21"]
+
+
+def test_board_watch_migrates_legacy_title_key(tmp_path):
+    url = "https://example.com/notice"
+    path = _save(tmp_path, ("board", url))
+    state = watch.load_state(path)
+    state["targets"][0]["keys"] = ["수상자 발표 안내"]
+    watch.save_state(state, path)
+    old = _same_title_row("/view?id=1", "2026.12.20")
+    new = _same_title_row("/view?id=2", "2026.12.21")
+    assert watch.check(fetcher=FakeFetcher({url: old}), state_path=path)["new"] == []
+    report = watch.check(fetcher=FakeFetcher({url: new + old}), state_path=path)
+    assert [item["url"] for item in report["new"]] == ["https://example.com/view?id=2"]
+
+
+def test_board_legacy_ambiguous_title_reports_both_rows(tmp_path):
+    url = "https://example.com/notice"
+    path = _save(tmp_path, ("board", url))
+    state = watch.load_state(path)
+    state["targets"][0]["keys"] = ["수상자 발표 안내"]
+    watch.save_state(state, path)
+    page = _same_title_row("/view?id=1", "2026.12.20") + _same_title_row("/view?id=2", "2026.12.21")
+    assert len(watch.check(fetcher=FakeFetcher({url: page}), state_path=path)["new"]) == 2
+    assert watch.check(fetcher=FakeFetcher({url: page}), state_path=path)["new"] == []
+
+def test_board_watch_uses_subject_url_not_title_edits(tmp_path):
+    url = "https://example.com/notice"
+    path = _save(tmp_path, ("board", url))
+    old = _same_title_row("/view?id=1", "2026.12.20")
+    new = old.replace("수상자 발표 안내", "수정된 수상자 발표 안내").replace("12.20", "12.21")
+    assert watch.check(fetcher=FakeFetcher({url: old}), state_path=path)["new"] == []
+    assert watch.check(fetcher=FakeFetcher({url: new}), state_path=path)["new"] == []
+
+
+def test_board_legacy_unmatched_title_is_not_carried_forward(tmp_path):
+    url = "https://example.com/notice"
+    path = _save(tmp_path, ("board", url))
+    state = watch.load_state(path)
+    state["targets"][0]["keys"] = ["수상자 발표 안내"]
+    watch.save_state(state, path)
+    other = _same_title_row("/view?id=3", "2026.12.20").replace("수상자 발표 안내", "공모전 선정 결과 안내")
+    watch.check(fetcher=FakeFetcher({url: other}), state_path=path)
+    new = _same_title_row("/view?id=9", "2026.12.21")
+    report = watch.check(fetcher=FakeFetcher({url: new}), state_path=path)
+    assert [item["url"] for item in report["new"]] == ["https://example.com/view?id=9"]
+    assert "수상자 발표 안내" not in watch.load_state(path)["targets"][0]["keys"]
+
+
+def test_board_legacy_migration_preserves_absent_modern_keys(tmp_path):
+    url = "https://example.com/notice"
+    path = _save(tmp_path, ("board", url))
+    old = _same_title_row("/view?id=1", "2026.12.20")
+    linkless = _same_title_row("javascript:void(0);", "2026.12.21")
+    watch.check(fetcher=FakeFetcher({url: old + linkless}), state_path=path)
+    state = watch.load_state(path)
+    state["targets"][0]["keys"].append("이전 공모전 발표 안내")
+    watch.save_state(state, path)
+    watch.check(fetcher=FakeFetcher({url: ""}), state_path=path)
+    assert "이전 공모전 발표 안내" not in watch.load_state(path)["targets"][0]["keys"]
+    assert watch.check(fetcher=FakeFetcher({url: old + linkless}), state_path=path)["new"] == []

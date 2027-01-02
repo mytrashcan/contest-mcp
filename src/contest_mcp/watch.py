@@ -26,6 +26,7 @@ import json
 import os
 import re
 import urllib.parse
+from collections import Counter
 from pathlib import Path
 from typing import Literal
 
@@ -197,8 +198,8 @@ def _title_ok(text: str) -> bool:
     return len(text) >= 6 and not DATE_RE.fullmatch(text) and not text.isdigit()
 
 
-def _row_link(row: str, title: str, base_url: str | None) -> str | None:
-    """행 안의 글 링크. 제목 글자와 같은 앵커를 우선하고, 없으면 첫 유효 링크."""
+def _row_link(row: str, title: str, base_url: str | None) -> tuple[str | None, bool]:
+    """행 링크와 제목 앵커 일치 여부. 일치 링크가 없으면 첫 유효 링크."""
     fallback: str | None = None
     for attrs, inner in ANCHOR_RE.findall(row):
         match = HREF_RE.search(attrs)
@@ -211,14 +212,14 @@ def _row_link(row: str, title: str, base_url: str | None) -> str | None:
         if base_url:
             href = urllib.parse.urljoin(base_url, href)
         if _plain(inner) == title:
-            return href
+            return href, True
         if fallback is None:
             fallback = href
-    return fallback or base_url
+    return fallback or base_url, False
 
 
 def board_hits(html: str, base_url: str | None = None, match: str | None = None) -> dict[str, dict]:
-    """게시판 표 → {제목: {title, date, url}}.
+    """게시판 표 → {게시글 식별 키: {title, date, url}}.
 
     한 행(``<tr>``)을 글 한 건으로 본다. 줄 단위로 뜯으면 ``<td>`` 제목 칸과 날짜 칸이
     다른 항목이 돼 제목에 날짜·링크가 붙지 않는다.
@@ -243,13 +244,13 @@ def board_hits(html: str, base_url: str | None = None, match: str | None = None)
         if not candidates:
             continue
         title = max(candidates, key=len)
-        if title in hits:
-            continue
-        hits[title] = {
-            "title": title,
-            "date": date_of(row_text),
-            "url": _row_link(row, title, base_url),
-        }
+        date = date_of(row_text)
+        url, subject_link = _row_link(row, title, base_url)
+        if subject_link and url != base_url and url and urllib.parse.urlsplit(url).scheme in ("", "http", "https"):
+            key = "board:url:" + url
+        else:
+            key = "board:title-date:" + json.dumps([title, date], ensure_ascii=False)
+        hits.setdefault(key, {"title": title, "date": date, "url": url})
     return hits
 
 
@@ -376,8 +377,25 @@ def _diff(target: dict, hits: dict[str, dict], baseline: bool) -> list[dict]:
         target["baselined"] = True
         return []
     known_set = set(known)
+    # 이전 board 상태는 제목만 저장했다. 현재 행과 유일하게 대응하는 제목만
+    # 새 키로 옮기고, 여러 행에 대응하면 신규 게시글 누락을 피하기 위해 다시 알린다.
+    legacy_titles: set[str] = set()
+    if target.get("kind") == "board":
+        titles = Counter(item["title"] for item in hits.values())
+        # 현재 목록에 없는 제목도 이번 관측에서 소진한다. 이후 같은 제목의
+        # 다른 글이 등장했을 때 오래된 키로 신규 알림을 삼키지 않도록 한다.
+        legacy_titles = {
+            key for key in known_set
+            if isinstance(key, str) and not key.startswith(("board:url:", "board:title-date:"))
+        }
+        known_set.update(
+            key for key, item in hits.items()
+            if item["title"] in legacy_titles and titles[item["title"]] == 1
+        )
     fresh = [key for key in hits if key not in known_set]
-    target["keys"] = (list(hits) + [key for key in known if key not in hits])[:MAX_KEYS]
+    target["keys"] = (
+        list(hits) + [key for key in known if key not in hits and key not in legacy_titles]
+    )[:MAX_KEYS]
     target.pop("baselined", None)
     return [
         {
