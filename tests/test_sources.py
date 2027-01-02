@@ -113,3 +113,9 @@ def test_allcon_parses_badges_and_period():
     assert row["views"] == 14503
     assert (row["apply_start"], row["apply_end"]) == ("2026-08-10", "2026-12-11")
     assert row["status_raw"] == "접수중"
+
+
+def test_allcon_period_with_implicit_leap_day():
+    payload = {"rows": [{**ALLCON_JSON["rows"][0], "cl_date": "2027.12.20~02.29"}]}
+    row = allcon.parse_rows(payload, dt.date(2027, 12, 20))[0]
+    assert (row["apply_start"], row["apply_end"]) == ("2027-12-20", "2028-02-29")
